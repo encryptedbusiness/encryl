@@ -49,7 +49,7 @@ type Request struct {
 	Host      []byte
 	Origin    []byte
 	HasOrigin bool
-	// Encoding is 1 for Bebop, 0 for the native envelope.
+	// Encoding is 1 for the protobuf protocol, 0 for the native envelope.
 	Encoding uint8
 	// Subprotocol is empty for a protocol connection that negotiated with a
 	// query parameter only.
@@ -73,7 +73,7 @@ type Parser struct {
 	hasKey      bool
 	hasProto    bool
 	subEncoding int
-	formatBebop bool
+	formatProto bool
 	badFormat   bool
 
 	host   []byte
@@ -122,7 +122,7 @@ func (p *Parser) Reset() {
 	p.hasKey = false
 	p.hasProto = false
 	p.subEncoding = -1
-	p.formatBebop = false
+	p.formatProto = false
 	p.badFormat = false
 	p.sub = p.sub[:0]
 	p.accept = [28]byte{}
@@ -143,7 +143,7 @@ func (p *Parser) Done() bool { return p.done }
 func (p *Parser) Request() Request {
 	enc := p.subEncoding
 	switch {
-	case p.formatBebop:
+	case p.formatProto:
 		enc = 1
 	case !p.hasProto:
 		enc = 1
@@ -245,8 +245,8 @@ func (p *Parser) parseRequestLine() error {
 	return nil
 }
 
-// parseQuery reads the protocol hints from the request query. The only
-// accepted format is ?format=bebop or ?protocol=bebop.
+// parseQuery reads the protocol hints from the request query. The protobuf
+// protocol uses ?format=protobuf or ?protocol=protobuf. JSON is not supported.
 func (p *Parser) parseQuery(q []byte) {
 	for len(q) > 0 {
 		var part []byte
@@ -264,8 +264,8 @@ func (p *Parser) parseQuery(q []byte) {
 		switch {
 		case bytes.EqualFold(key, []byte("format")), bytes.EqualFold(key, []byte("protocol")):
 			switch {
-			case bytes.EqualFold(val, []byte("bebop")), bytes.EqualFold(val, []byte("bb")):
-				p.formatBebop = true
+			case bytes.EqualFold(val, []byte("protobuf")), bytes.EqualFold(val, []byte("pb")):
+				p.formatProto = true
 			default:
 				p.badFormat = true
 			}
@@ -336,7 +336,7 @@ func (p *Parser) parseHeader() error {
 		for _, token := range splitTokens(value) {
 			enc := -1
 			switch {
-			case bytes.EqualFold(token, []byte("encryl.bebop.v1")):
+			case bytes.EqualFold(token, []byte("encryl.pb.v1")):
 				enc = 1
 			case bytes.EqualFold(token, []byte("encryl.v2")):
 				enc = 0
@@ -369,12 +369,12 @@ func (p *Parser) finish() error {
 		return &RejectError{Status: 400, Reason: "unsupported protocol format"}
 	}
 	if p.hasProto && p.subEncoding < 0 {
-		return &RejectError{Status: 400, Reason: "Sec-WebSocket-Protocol must include encryl.v2 or encryl.bebop.v1"}
+		return &RejectError{Status: 400, Reason: "Sec-WebSocket-Protocol must include encryl.v2 or encryl.pb.v1"}
 	}
-	if p.formatBebop && p.hasProto && p.subEncoding == 0 {
-		return &RejectError{Status: 400, Reason: "protocol format conflicts with encryl.v2 subprotocol"}
+	if p.formatProto && p.hasProto && p.subEncoding == 0 {
+		return &RejectError{Status: 400, Reason: "protobuf format conflicts with encryl.v2 subprotocol"}
 	}
-	if p.formatBebop && p.hasProto && p.subEncoding != 1 {
+	if p.formatProto && p.hasProto && p.subEncoding != 1 {
 		return &RejectError{Status: 400, Reason: "protocol format conflicts with the selected subprotocol"}
 	}
 	p.done = true
@@ -402,7 +402,7 @@ const webSocketGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 // Response101 writes the upgrade response into dst and returns its length. dst
 // must have room for at least 256 bytes. subprotocol is echoed when it is not
-// empty; a Bebop connection may negotiate with a query parameter only.
+// empty; a protobuf connection may negotiate with a query parameter only.
 func Response101(dst []byte, accept [28]byte, subprotocol []byte) int {
 	const prefix = "HTTP/1.1 101 Switching Protocols\r\n" +
 		"Upgrade: websocket\r\n" +

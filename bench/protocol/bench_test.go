@@ -1,5 +1,5 @@
-// Package bebop benchmarks the Bebop event codec.
-package bebop
+// Package protocol benchmarks the protobuf event codec.
+package protocol_bench
 
 import (
 	"testing"
@@ -23,7 +23,7 @@ func TestWireSizes(t *testing.T) {
 		}}},
 	}
 	for _, tc := range cmds {
-		t.Logf("command %-18s bebop=%3d", tc.name, protocol.FramedCommandSizeBebop(&tc.c))
+		t.Logf("command %-18s protobuf=%3d", tc.name, protocol.FramedCommandSize(&tc.c))
 	}
 
 	pushes := []struct {
@@ -41,7 +41,7 @@ func TestWireSizes(t *testing.T) {
 		}}},
 	}
 	for _, tc := range pushes {
-		t.Logf("push    %-18s bebop=%3d", tc.name, protocol.FramedPushSizeBebop(&tc.p))
+		t.Logf("push    %-18s protobuf=%3d", tc.name, protocol.FramedPushSize(&tc.p))
 	}
 }
 
@@ -49,13 +49,13 @@ func BenchmarkDecodePublish(b *testing.B) {
 	in := protocol.Command{ID: 1, Kind: protocol.CommandPublish, Publish: protocol.Publish{
 		Room: []byte("chat"), Event: protocol.EventRef{ID: 1024}, Payload: make([]byte, 64),
 	}}
-	frame := protocol.AppendFramedCommandBebop(nil, &in)
+	frame := protocol.AppendFramedCommand(nil, &in)
 	var dst []protocol.Command
-	dst, _ = protocol.DecodeBebopCommands(frame, dst)
+	dst, _ = protocol.DecodeCommands(frame, dst)
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		dst, _ = protocol.DecodeBebopCommands(frame, dst[:0])
+		dst, _ = protocol.DecodeCommands(frame, dst[:0])
 	}
 }
 
@@ -65,14 +65,14 @@ func BenchmarkDecodeBatch16(b *testing.B) {
 	}}
 	var frame []byte
 	for i := 0; i < 16; i++ {
-		frame = protocol.AppendFramedCommandBebop(frame, &in)
+		frame = protocol.AppendFramedCommand(frame, &in)
 	}
 	var dst []protocol.Command
-	dst, _ = protocol.DecodeBebopCommands(frame, dst)
+	dst, _ = protocol.DecodeCommands(frame, dst)
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		dst, _ = protocol.DecodeBebopCommands(frame, dst[:0])
+		dst, _ = protocol.DecodeCommands(frame, dst[:0])
 	}
 }
 
@@ -80,12 +80,12 @@ func BenchmarkEncodeEventPush(b *testing.B) {
 	p := protocol.Push{Kind: protocol.PushEvent, Event: protocol.EventPush{
 		Room: []byte("chat"), EventID: 1024, Payload: make([]byte, 64),
 	}}
-	buf := make([]byte, 0, protocol.FramedPushSizeBebop(&p))
-	buf = protocol.AppendFramedPushBebop(buf, &p)
+	buf := make([]byte, 0, protocol.FramedPushSize(&p))
+	buf = protocol.AppendFramedPush(buf, &p)
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		buf = protocol.AppendFramedPushBebop(buf[:0], &p)
+		buf = protocol.AppendFramedPush(buf[:0], &p)
 	}
 }
 
@@ -93,12 +93,12 @@ func BenchmarkEncodeMessagePush(b *testing.B) {
 	p := protocol.Push{Kind: protocol.PushMessage, Message: protocol.Message{
 		EventID: 1024, Payload: make([]byte, 64),
 	}}
-	buf := make([]byte, 0, protocol.FramedPushSizeBebop(&p))
-	buf = protocol.AppendFramedPushBebop(buf, &p)
+	buf := make([]byte, 0, protocol.FramedPushSize(&p))
+	buf = protocol.AppendFramedPush(buf, &p)
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		buf = protocol.AppendFramedPushBebop(buf[:0], &p)
+		buf = protocol.AppendFramedPush(buf[:0], &p)
 	}
 }
 
@@ -109,14 +109,14 @@ func BenchmarkFanout1000(b *testing.B) {
 		Room: []byte("chat"), EventID: 1024, Payload: make([]byte, 64),
 	}}
 	const recipients = 1000
-	frame := make([]byte, 0, protocol.FramedPushSizeBebop(&p))
-	frame = protocol.AppendFramedPushBebop(frame, &p)
+	frame := make([]byte, 0, protocol.FramedPushSize(&p))
+	frame = protocol.AppendFramedPush(frame, &p)
 	dst := make([]byte, len(frame)*recipients)
 	b.SetBytes(int64(len(frame) * recipients))
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		frame = protocol.AppendFramedPushBebop(frame[:0], &p)
+		frame = protocol.AppendFramedPush(frame[:0], &p)
 		off := 0
 		for j := 0; j < recipients; j++ {
 			off += copy(dst[off:], frame)

@@ -8,13 +8,13 @@ type Encoding uint8
 const (
 	// EncodingNative is the encryl.v2 16-byte envelope.
 	EncodingNative Encoding = iota
-	// EncodingBebopV1 is the only client event codec. It uses fixed-width
-	// Bebop values with a presence bitmap.
-	EncodingBebopV1
+	// EncodingProtobufV1 is the protobuf event codec. Messages are
+	// varint-length-prefixed protobuf records batched in one frame.
+	EncodingProtobufV1
 )
 
-// SubprotocolBebopV1 is the WebSocket subprotocol for the event codec.
-const SubprotocolBebopV1 = "encryl.bebop.v1"
+// SubprotocolProtobufV1 is the WebSocket subprotocol for the event codec.
+const SubprotocolProtobufV1 = "encryl.pb.v1"
 
 // Wire limits. The server applies its own Config limits as well.
 const (

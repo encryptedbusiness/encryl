@@ -93,7 +93,7 @@ func (s *Server) PrepareUpgrade(h UpgradeHeaders) (UpgradeSpec, error) {
 	}
 
 	var (
-		format    int // 0 none, 1 Bebop
+		format    int // 0 none, 1 protobuf
 		badFormat bool
 		subEnc    = -1
 		subLen    int
@@ -103,8 +103,8 @@ func (s *Server) PrepareUpgrade(h UpgradeHeaders) (UpgradeSpec, error) {
 		forEachToken(h.Protocol, func(token []byte) {
 			enc := -1
 			switch {
-			case bytes.EqualFold(token, []byte(protocol.SubprotocolBebopV1)):
-				enc = int(protocol.EncodingBebopV1)
+			case bytes.EqualFold(token, []byte(protocol.SubprotocolProtobufV1)):
+				enc = int(protocol.EncodingProtobufV1)
 			case bytes.EqualFold(token, []byte("encryl.v2")):
 				enc = int(protocol.EncodingNative)
 			}
@@ -117,7 +117,7 @@ func (s *Server) PrepareUpgrade(h UpgradeHeaders) (UpgradeSpec, error) {
 			}
 		})
 		if subEnc < 0 {
-			return out, &UpgradeError{Status: 400, Reason: "Sec-WebSocket-Protocol must include encryl.v2 or encryl.bebop.v1"}
+			return out, &UpgradeError{Status: 400, Reason: "Sec-WebSocket-Protocol must include encryl.v2 or encryl.pb.v1"}
 		}
 		if subLen > len(out.Subprotocol) {
 			return out, &UpgradeError{Status: 400, Reason: "Sec-WebSocket-Protocol is too long"}
@@ -138,7 +138,7 @@ func (s *Server) PrepareUpgrade(h UpgradeHeaders) (UpgradeSpec, error) {
 	} else if h.ProtocolCount > 0 {
 		out.Encoding = uint8(subEnc)
 	} else {
-		out.Encoding = uint8(protocol.EncodingBebopV1)
+		out.Encoding = uint8(protocol.EncodingProtobufV1)
 	}
 
 	if h.OriginCount == 1 && len(h.Origin) > 0 && !s.originAllowedBytes(h.Origin, h.Host) {
@@ -224,8 +224,8 @@ func parseProtocolQuery(target []byte, format *int, badFormat *bool) {
 		switch {
 		case bytes.EqualFold(key, []byte("format")), bytes.EqualFold(key, []byte("protocol")):
 			switch {
-			case bytes.EqualFold(val, []byte("bebop")), bytes.EqualFold(val, []byte("bb")):
-				*format = int(protocol.EncodingBebopV1)
+			case bytes.EqualFold(val, []byte("protobuf")), bytes.EqualFold(val, []byte("pb")):
+				*format = int(protocol.EncodingProtobufV1)
 			default:
 				*badFormat = true
 			}

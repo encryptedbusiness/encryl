@@ -11,7 +11,7 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-func testBebopConfig() Config {
+func testProtocolConfig() Config {
 	cfg := testServerConfig()
 	cfg.EventNames = map[string]uint32{
 		"chat.message": 1024,
@@ -21,11 +21,11 @@ func testBebopConfig() Config {
 	return cfg
 }
 
-func dialBebop(t *testing.T, url string) *websocket.Conn {
+func dialProtocol(t *testing.T, url string) *websocket.Conn {
 	t.Helper()
 	d := websocket.Dialer{
 		HandshakeTimeout: 2 * time.Second,
-		Subprotocols:     []string{protocol.SubprotocolBebopV1},
+		Subprotocols:     []string{protocol.SubprotocolProtobufV1},
 	}
 	c, resp, err := d.Dial(url, nil)
 	if resp != nil && resp.Body != nil {
@@ -34,7 +34,7 @@ func dialBebop(t *testing.T, url string) *websocket.Conn {
 	if err != nil {
 		t.Fatalf("Dial: %v", err)
 	}
-	if got := c.Subprotocol(); got != protocol.SubprotocolBebopV1 {
+	if got := c.Subprotocol(); got != protocol.SubprotocolProtobufV1 {
 		_ = c.Close()
 		t.Fatalf("subprotocol = %q", got)
 	}
@@ -42,39 +42,39 @@ func dialBebop(t *testing.T, url string) *websocket.Conn {
 	return c
 }
 
-func writeBebop(t *testing.T, c *websocket.Conn, cmds ...protocol.Command) {
+func writeProtocol(t *testing.T, c *websocket.Conn, cmds ...protocol.Command) {
 	t.Helper()
 	var frame []byte
 	for i := range cmds {
-		frame = protocol.AppendFramedCommandBebop(frame, &cmds[i])
+		frame = protocol.AppendFramedCommand(frame, &cmds[i])
 	}
 	if err := c.WriteMessage(websocket.BinaryMessage, frame); err != nil {
 		t.Fatalf("WriteMessage: %v", err)
 	}
 }
 
-func readBebop(t *testing.T, c *websocket.Conn) []protocol.Reply {
+func readProtocol(t *testing.T, c *websocket.Conn) []protocol.Reply {
 	t.Helper()
 	_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
 	_, data, err := c.ReadMessage()
 	if err != nil {
 		t.Fatalf("ReadMessage: %v", err)
 	}
-	replies, err := protocol.DecodeBebopReplies(data, nil)
+	replies, err := protocol.DecodeReplies(data, nil)
 	if err != nil {
-		t.Fatalf("DecodeBebopReplies: %v", err)
+		t.Fatalf("DecodeReplies: %v", err)
 	}
 	return replies
 }
 
-func connectBebop(t *testing.T, c *websocket.Conn) protocol.ConnectResult {
+func connectProtocol(t *testing.T, c *websocket.Conn) protocol.ConnectResult {
 	t.Helper()
-	writeBebop(t, c, protocol.Command{
+	writeProtocol(t, c, protocol.Command{
 		ID:      1,
 		Kind:    protocol.CommandConnect,
 		Connect: protocol.Connect{Client: []byte("test"), Version: []byte("1")},
 	})
-	for _, r := range readBebop(t, c) {
+	for _, r := range readProtocol(t, c) {
 		if r.ID == 1 && r.Kind == protocol.ReplyConnect {
 			if r.Error != nil {
 				t.Fatalf("connect error = %+v", r.Error)
@@ -86,14 +86,14 @@ func connectBebop(t *testing.T, c *websocket.Conn) protocol.ConnectResult {
 	return protocol.ConnectResult{}
 }
 
-func subscribeBebop(t *testing.T, c *websocket.Conn, id uint32, room string) protocol.SubscribeResult {
+func subscribeProtocol(t *testing.T, c *websocket.Conn, id uint32, room string) protocol.SubscribeResult {
 	t.Helper()
-	writeBebop(t, c, protocol.Command{
+	writeProtocol(t, c, protocol.Command{
 		ID:        id,
 		Kind:      protocol.CommandSubscribe,
 		Subscribe: protocol.Subscribe{Room: []byte(room)},
 	})
-	for _, r := range readBebop(t, c) {
+	for _, r := range readProtocol(t, c) {
 		if r.ID == id && r.Kind == protocol.ReplySubscribe {
 			if r.Error != nil {
 				t.Fatalf("subscribe error = %+v", r.Error)
@@ -105,28 +105,28 @@ func subscribeBebop(t *testing.T, c *websocket.Conn, id uint32, room string) pro
 	return protocol.SubscribeResult{}
 }
 
-func TestBebopConnectSubscribePublish(t *testing.T) {
-	srv, err := New(testBebopConfig())
+func TestProtocolConnectSubscribePublish(t *testing.T) {
+	srv, err := New(testProtocolConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
 	opened := openedConns(srv)
 	url := startTestServer(t, srv)
 
-	a := dialBebop(t, url)
+	a := dialProtocol(t, url)
 	<-opened
-	b := dialBebop(t, url)
+	b := dialProtocol(t, url)
 	<-opened
 
-	connectBebop(t, a)
-	connectBebop(t, b)
-	sub := subscribeBebop(t, a, 2, "room")
+	connectProtocol(t, a)
+	connectProtocol(t, b)
+	sub := subscribeProtocol(t, a, 2, "room")
 	if sub.RoomID == 0 || sub.EventID != 1024 {
 		t.Fatalf("subscribe = %+v", sub)
 	}
-	subscribeBebop(t, b, 2, "room")
+	subscribeProtocol(t, b, 2, "room")
 
-	writeBebop(t, a, protocol.Command{
+	writeProtocol(t, a, protocol.Command{
 		ID:   3,
 		Kind: protocol.CommandPublish,
 		Publish: protocol.Publish{
@@ -135,7 +135,7 @@ func TestBebopConnectSubscribePublish(t *testing.T) {
 		},
 	})
 
-	replies := readBebop(t, b)
+	replies := readProtocol(t, b)
 	if len(replies) != 1 || replies[0].Kind != protocol.ReplyPush || replies[0].Push.Kind != protocol.PushEvent {
 		t.Fatalf("b replies = %+v", replies)
 	}
@@ -146,7 +146,7 @@ func TestBebopConnectSubscribePublish(t *testing.T) {
 
 	seenPush, seenReply := false, false
 	for i := 0; i < 2; i++ {
-		for _, r := range readBebop(t, a) {
+		for _, r := range readProtocol(t, a) {
 			if r.Kind == protocol.ReplyPush && r.Push.Kind == protocol.PushEvent {
 				seenPush = true
 			}
@@ -160,21 +160,21 @@ func TestBebopConnectSubscribePublish(t *testing.T) {
 	}
 }
 
-func TestBebopSelfRoomAndAck(t *testing.T) {
-	srv, err := New(testBebopConfig())
+func TestProtocolSelfRoomAndAck(t *testing.T) {
+	srv, err := New(testProtocolConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
 	opened := openedConns(srv)
 	url := startTestServer(t, srv)
-	c := dialBebop(t, url)
+	c := dialProtocol(t, url)
 	sc := <-opened
-	connectBebop(t, c)
+	connectProtocol(t, c)
 
 	if err := sc.EmitID(2048, []byte("self")); err != nil {
 		t.Fatalf("Emit: %v", err)
 	}
-	replies := readBebop(t, c)
+	replies := readProtocol(t, c)
 	if len(replies) != 1 || replies[0].Push.Kind != protocol.PushMessage {
 		t.Fatalf("self replies = %+v", replies)
 	}
@@ -188,7 +188,7 @@ func TestBebopSelfRoomAndAck(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("EmitWithAck: %v", err)
 	}
-	replies = readBebop(t, c)
+	replies = readProtocol(t, c)
 	if len(replies) != 1 || replies[0].Push.Kind != protocol.PushRequest {
 		t.Fatalf("request push = %+v", replies)
 	}
@@ -196,7 +196,7 @@ func TestBebopSelfRoomAndAck(t *testing.T) {
 	if req.Token == 0 || req.EventID != 2048 {
 		t.Fatalf("request = %+v", req)
 	}
-	writeBebop(t, c, protocol.Command{
+	writeProtocol(t, c, protocol.Command{
 		Kind: protocol.CommandAck,
 		Ack:  protocol.Ack{Token: req.Token, Payload: []byte("answer")},
 	})
@@ -210,8 +210,8 @@ func TestBebopSelfRoomAndAck(t *testing.T) {
 	}
 }
 
-func TestBebopHandlerReply(t *testing.T) {
-	srv, err := New(testBebopConfig())
+func TestProtocolHandlerReply(t *testing.T) {
+	srv, err := New(testProtocolConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,10 +221,10 @@ func TestBebopHandlerReply(t *testing.T) {
 		t.Fatal(err)
 	}
 	url := startTestServer(t, srv)
-	c := dialBebop(t, url)
-	connectBebop(t, c)
+	c := dialProtocol(t, url)
+	connectProtocol(t, c)
 
-	writeBebop(t, c, protocol.Command{
+	writeProtocol(t, c, protocol.Command{
 		ID:   4,
 		Kind: protocol.CommandPublish,
 		Publish: protocol.Publish{
@@ -232,7 +232,7 @@ func TestBebopHandlerReply(t *testing.T) {
 			Payload: []byte("ping"),
 		},
 	})
-	for _, r := range readBebop(t, c) {
+	for _, r := range readProtocol(t, c) {
 		if r.ID == 4 && r.Kind == protocol.ReplyAck {
 			if string(r.Ack.Payload) != "pong" {
 				t.Fatalf("ack = %+v", r.Ack)
@@ -243,8 +243,8 @@ func TestBebopHandlerReply(t *testing.T) {
 	t.Fatal("reply not received")
 }
 
-func TestBebopAndNativeRoomFanout(t *testing.T) {
-	srv, err := New(testBebopConfig())
+func TestProtocolAndNativeRoomFanout(t *testing.T) {
+	srv, err := New(testProtocolConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +253,7 @@ func TestBebopAndNativeRoomFanout(t *testing.T) {
 	}
 	url := startTestServer(t, srv)
 	native := dialWS(t, url)
-	bb := dialBebop(t, url)
+	bb := dialProtocol(t, url)
 
 	deadline := time.Now().Add(2 * time.Second)
 	for srv.Stats().Memberships < 2 && time.Now().Before(deadline) {
@@ -272,20 +272,20 @@ func TestBebopAndNativeRoomFanout(t *testing.T) {
 		t.Fatalf("native event = %+v", e)
 	}
 
-	for _, r := range readBebop(t, bb) {
+	for _, r := range readProtocol(t, bb) {
 		if r.Push.Kind != protocol.PushEvent {
 			continue
 		}
 		push := r.Push.Event
 		if string(push.Room) != "room" || push.EventID != 1024 || string(push.Payload) != "fanout" {
-			t.Fatalf("bebop push = %+v", push)
+			t.Fatalf("protobuf push = %+v", push)
 		}
 		return
 	}
-	t.Fatal("bebop client did not receive the room push")
+	t.Fatal("protobuf client did not receive the room push")
 }
 
-func TestBebopBroadcastIsEncodingFiltered(t *testing.T) {
+func TestProtocolBroadcastIsEncodingFiltered(t *testing.T) {
 	srv, err := New(testServerConfig())
 	if err != nil {
 		t.Fatal(err)
@@ -303,7 +303,7 @@ func TestBebopBroadcastIsEncodingFiltered(t *testing.T) {
 	url := startTestServer(t, srv)
 
 	native := dialWS(t, url)
-	bb := dialBebop(t, url)
+	bb := dialProtocol(t, url)
 
 	for i := 0; i < 2; i++ {
 		select {
@@ -322,9 +322,9 @@ func TestBebopBroadcastIsEncodingFiltered(t *testing.T) {
 		t.Fatalf("native event = %+v", e)
 	}
 
-	bbReplies := readBebop(t, bb)
+	bbReplies := readProtocol(t, bb)
 	if len(bbReplies) != 1 || bbReplies[0].Push.Kind != protocol.PushEvent ||
 		string(bbReplies[0].Push.Event.Payload) != "all" {
-		t.Fatalf("bebop replies = %+v", bbReplies)
+		t.Fatalf("protobuf replies = %+v", bbReplies)
 	}
 }

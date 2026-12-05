@@ -2,9 +2,9 @@ package protocol
 
 import "testing"
 
-// FuzzDecodeBebopCommands checks that a hostile frame cannot panic the Bebop
+// FuzzDecodeCommands checks that a hostile frame cannot panic the protobuf
 // decoder.
-func FuzzDecodeBebopCommands(f *testing.F) {
+func FuzzDecodeCommands(f *testing.F) {
 	seeds := [][]byte{
 		{},
 		{0x00},
@@ -18,8 +18,8 @@ func FuzzDecodeBebopCommands(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
 		var cmds []Command
-		_, _ = DecodeBebopCommands(data, cmds)
+		_, _ = DecodeCommands(data, cmds)
 		var replies []Reply
-		_, _ = DecodeBebopReplies(data, replies)
+		_, _ = DecodeReplies(data, replies)
 	})
 }

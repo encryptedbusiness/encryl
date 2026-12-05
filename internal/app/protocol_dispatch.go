@@ -13,7 +13,7 @@ import (
 	"github.com/encryptedbusiness/encryl/reactor"
 )
 
-// handleProtocolMessage decodes one Bebop frame and handles each command in
+// handleProtocolMessage decodes one protobuf frame and handles each command in
 // order on the owning loop.
 func (s *Server) handleProtocolMessage(c *Conn, payload []byte) {
 	if c.session == nil {
@@ -307,9 +307,9 @@ func protoError(err error) *protocol.Error {
 
 // sendProtocolReply encodes and enqueues one reply.
 func (c *Conn) sendProtocolReply(r *protocol.Reply) {
-	size := protocol.FramedReplySizeBebop(r)
+	size := protocol.FramedReplySize(r)
 	f, h := connection.NewFrameWithHeader(size)
-	out := protocol.AppendFramedReplyBebop(f.Buf[h:h], r)
+	out := protocol.AppendFramedReply(f.Buf[h:h], r)
 	f.Buf = f.Buf[:h+len(out)]
 	f.Counted = true
 	_ = c.sendFrame(f, reactor.Command{Kind: reactor.CmdSend, Slot: c.slot, Gen: c.gen, Frame: f})
@@ -317,9 +317,9 @@ func (c *Conn) sendProtocolReply(r *protocol.Reply) {
 
 // buildProtocolPush encodes one push into a frame. The caller owns the reference.
 func (c *Conn) buildProtocolPush(p *protocol.Push) *connection.Frame {
-	size := protocol.FramedPushSizeBebop(p)
+	size := protocol.FramedPushSize(p)
 	f, h := connection.NewFrameWithHeader(size)
-	out := protocol.AppendFramedPushBebop(f.Buf[h:h], p)
+	out := protocol.AppendFramedPush(f.Buf[h:h], p)
 	f.Buf = f.Buf[:h+len(out)]
 	f.Counted = true
 	return f

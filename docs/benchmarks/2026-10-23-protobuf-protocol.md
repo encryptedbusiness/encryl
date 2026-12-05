@@ -1,11 +1,8 @@
-# Historical protobuf protocol v1: codec and end-to-end
-
-> Historical. The protobuf codec was removed in 1.1.0. This report documents the
-> removed codec and is not a supported protocol.
+# Protobuf protocol v1: codec and end-to-end
 
 Date: 2026-10-23
 Commit: working tree (protocol slice added)
-Author: sairash
+Author: Sairash
 
 ## Environment
 
@@ -34,15 +31,15 @@ comparison, not a wire-compatibility claim.
 Command:
 
 ```sh
-./scripts/linux-run.sh go test -run=NONE -bench=. -benchmem ./internal/protocol
+./scripts/linux-run.sh go test -run=NONE -bench=. -benchmem ./bench/protocol
 ```
 
 | Benchmark | ns/op | B/op | allocs/op |
 | --------- | ----: | ---: | --------: |
-| Decode publish, 64B payload | **40.0** | **0** | **0** |
-| Decode 16-message batch | **746.6** | **0** | **0** |
-| Encode event push, 64B | **36.2** | **0** | **0** |
-| Encode Self-Room message | **25.6** | **0** | **0** |
+| Decode publish, 64B payload | **34.4** | **0** | **0** |
+| Decode 16-message batch | **536.0** | **0** | **0** |
+| Encode event push, 64B | **20.4** | **0** | **0** |
+| Encode Self-Room message | **17.3** | **0** | **0** |
 
 The decoder aliases the payload, room, and event name to the receive buffer.
 The encoder writes into a pooled `connection.Frame`; the benchmark reuses a
@@ -100,7 +97,7 @@ public path and that it is allocation-free.
 
 ```sh
 ./scripts/linux-run.sh go test -run=NONE \
-  -fuzz=FuzzDecodeCommands -fuzztime=10s ./internal/protocol
+  -fuzz=FuzzDecodeCommands -fuzztime=10s ./protocol
 ```
 
 5,251,618 executions in 10 seconds, 412 interesting inputs, no panic. The

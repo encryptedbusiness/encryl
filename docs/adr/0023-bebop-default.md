@@ -1,11 +1,13 @@
-# ADR-0023: Bebop is the only client event codec
+# ADR-0023: Bebop was the only client event codec
 
-Status: Accepted
+Status: Superseded
 Date: 2026-10-31
 Deciders: sairash
+Superseded by: ADR-0024
 
-> Historical note: the protobuf codec was removed in 1.1.0. This ADR records the
-> comparison that led to that decision. Bebop is the only client codec.
+> Historical note: this decision was reversed. ADR-0024 restores protobuf as
+> the only alternative client codec. Bebop was removed in 1.2.0. This ADR is
+> retained as decision history only.
 
 ## Context
 
@@ -25,19 +27,19 @@ radiation to many recipients.
 
 ## Decision
 
-Bebop is the only client event codec for a connection that does not offer the
+Bebop was the only client event codec for a connection that did not offer the
 native `encryl.v2` subprotocol. The protobuf codec was removed in 1.1.0.
 
-The Bebop codec is hand-written and zero-allocation. It follows the Bebop wire
+The Bebop codec was hand-written and zero-allocation. It followed the Bebop wire
 format for values (fixed-width little-endian integers, `uint32` lengths for
-strings/bytes/arrays) and adds two encryl-specific layout rules:
+strings/bytes/arrays) and added two encryl-specific layout rules:
 
 - A one-byte presence bitmap per record, so zero-valued fields cost no bytes.
-- A one-byte frame type on server messages: `0` reply, `2` push. Pushes do not
+- A one-byte frame type on server messages: `0` reply, `2` push. Pushes did not
   carry the four-byte reply ID or the reply-kind byte.
 
-These rules keep a 64-byte event push at 84 bytes, only 5% above protobuf's
-80 bytes, while retaining fixed-offset reads.
+These rules kept a 64-byte event push at 84 bytes, 5% above protobuf's 80
+bytes, while retaining fixed-offset reads.
 
 ## Measured result
 
@@ -63,17 +65,23 @@ The decode win is the load-bearing result: every client command pays it. The
 encode win applies once per delivery. The fan-out copy difference is 1.4% at
 1000 recipients in the userspace copy model; the server shares one frame per
 encoding, so the real cost is the extra bytes in the kernel socket buffers.
-That is the trade: 2.7-6.4% more bytes for 3.3x faster decode and 15-19% faster
+That was the trade: 2.7-6.4% more bytes for 3.3x faster decode and 15-19% faster
 encode.
 
 ## Consequences
 
-- Clients must offer `encryl.bebop.v1`. A connection with no subprotocol
-  negotiates Bebop.
-- Clients that used the removed protobuf codec must implement Bebop.
-- The presence bitmap is an encryl framing rule, not generated Bebop. External
-  clients must implement the layout in `protocol/bebop.bop`; generated Bebop
-  structs alone are not wire-compatible.
-- The decoder is fuzzed (`FuzzDecodeBebopCommands`).
-- The reactor broadcast path filters by `Slot.Encoding`; without that filter a
-  mixed-encoding broadcast would send every frame to every connection.
+- Clients had to offer `encryl.bebop.v1`. A connection with no subprotocol
+  negotiated Bebop.
+- The presence bitmap was an encryl framing rule, not generated Bebop. An
+  external client could not use a generated Bebop struct; it had to implement
+  the layout in `protocol/bebop.bop` by hand.
+- The decoder was fuzzed (`FuzzDecodeBebopCommands`).
+
+## Why this was reversed
+
+The speed advantage was real, but it was paid for with a custom wire layout that
+no generated codec, cross-language toolchain, or schema registry could produce.
+Every client had to hand-implement the bitmap framing, and the backend could not
+reuse its protobuf contracts or generated types. ADR-0024 restores protobuf: the
+same hand-written zero-allocation codec, on the standard wire that generated
+clients and the rest of the stack already speak.

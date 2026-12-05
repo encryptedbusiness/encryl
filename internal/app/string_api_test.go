@@ -158,47 +158,47 @@ func TestStringUnknownEventDropped(t *testing.T) {
 	}
 }
 
-func TestStringBebopPublishByName(t *testing.T) {
-	srv, err := New(testBebopConfig())
+func TestStringProtocolPublishByName(t *testing.T) {
+	srv, err := New(testProtocolConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := srv.On("chat.bebop", func(c *Conn, data []byte) {
-		_ = c.ToRoom("room").Emit("chat.bebop", data)
+	if err := srv.On("chat.protobuf", func(c *Conn, data []byte) {
+		_ = c.ToRoom("room").Emit("chat.protobuf", data)
 	}); err != nil {
 		t.Fatal(err)
 	}
 	url := startTestServer(t, srv)
-	a := dialBebop(t, url)
+	a := dialProtocol(t, url)
 	defer a.Close()
-	b := dialBebop(t, url)
+	b := dialProtocol(t, url)
 	defer b.Close()
-	connectBebop(t, a)
-	connectBebop(t, b)
-	sub := subscribeBebop(t, a, 2, "room")
-	subscribeBebop(t, b, 2, "room")
+	connectProtocol(t, a)
+	connectProtocol(t, b)
+	sub := subscribeProtocol(t, a, 2, "room")
+	subscribeProtocol(t, b, 2, "room")
 
-	writeBebop(t, a, protocol.Command{
+	writeProtocol(t, a, protocol.Command{
 		ID:   3,
 		Kind: protocol.CommandPublish,
 		Publish: protocol.Publish{
 			RoomID:  sub.RoomID,
-			Event:   protocol.EventRef{Name: []byte("chat.bebop")},
+			Event:   protocol.EventRef{Name: []byte("chat.protobuf")},
 			Payload: []byte("hello"),
 		},
 	})
 
-	for _, r := range readBebop(t, b) {
+	for _, r := range readProtocol(t, b) {
 		if r.Push.Kind != protocol.PushEvent {
 			continue
 		}
 		push := r.Push.Event
-		if push.EventID != EventIDForName("chat.bebop") || string(push.Room) != "room" || string(push.Payload) != "hello" {
+		if push.EventID != EventIDForName("chat.protobuf") || string(push.Room) != "room" || string(push.Payload) != "hello" {
 			t.Fatalf("push = %+v", push)
 		}
 		return
 	}
-	t.Fatal("bebop client did not receive the named event")
+	t.Fatal("protobuf client did not receive the named event")
 }
 
 func TestStringDisconnect(t *testing.T) {
