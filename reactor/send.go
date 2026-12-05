@@ -321,6 +321,9 @@ func (l *loop) handleSend(cqe *giouring.CompletionQueueEvent, slot, gen uint32) 
 			l.c.illegal.Add(1)
 		}
 		l.armTimer(slot, connection.TimerIdle, l.now+uint64(l.cfg.IdleTimeout/time.Millisecond))
+		// Start the keepalive schedule. Without it a socket with nothing to say
+		// is closed at IdleTimeout and the client reconnects forever.
+		l.armPingTimer(slot)
 		ip, port, family, _ := l.slab.Peer(slot)
 		if l.cfg.OnOpen != nil {
 			l.cfg.OnOpen(slot, gen, sl.Acct(), ip, port, family, sl.Encoding)

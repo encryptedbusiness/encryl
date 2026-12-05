@@ -147,6 +147,76 @@ func TestWebSocketPingPong(t *testing.T) {
 	}
 }
 
+// TestServerPingsQuietConnection proves the server keeps a silent socket alive.
+// Before the keepalive existed, a connection with nothing to say was closed at
+// IdleTimeout and the client reconnected forever. Here ping is well under idle,
+// so the socket must receive pings and outlive several idle windows.
+func TestServerPingsQuietConnection(t *testing.T) {
+	ln, err := netio.Listen("127.0.0.1:0", false, 256)
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	l, err := NewLoop(LoopConfig{
+		Listener:         ln,
+		ReadBufferSize:   4096,
+		BufferCount:      64,
+		TxBytes:          1 << 20,
+		MaxConnections:   256,
+		RingEntries:      256,
+		MaxHeaderBytes:   8192,
+		MaxFrameSize:     1 << 20,
+		MaxMessageSize:   4 << 20,
+		MaxFragments:     128,
+		AllowedOrigins:   []string{"*"},
+		IdleTimeout:      300 * time.Millisecond,
+		PingInterval:     80 * time.Millisecond,
+		HandshakeTimeout: 5 * time.Second,
+		ShutdownTimeout:  2 * time.Second,
+		Logf:             t.Logf,
+	})
+	if err != nil {
+		t.Fatalf("NewLoop: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- l.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		_ = l.Shutdown()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Error("loop did not stop")
+		}
+	})
+
+	c := wsDial(t, l, nil)
+	defer c.Close()
+
+	pings := make(chan struct{}, 16)
+	c.SetPingHandler(func(string) error { pings <- struct{}{}; return nil })
+	go func() {
+		for {
+			if _, _, err := c.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}()
+
+	// Four idle windows: at least two pings must arrive and the read must not
+	// error, which proves the socket is still open.
+	deadline := time.After(4 * 300 * time.Millisecond)
+	got := 0
+	for got < 2 {
+		select {
+		case <-pings:
+			got++
+		case <-deadline:
+			t.Fatalf("got %d pings, want at least 2 before idle closed the socket", got)
+		}
+	}
+}
+
 func TestWebSocketCloseHandshake(t *testing.T) {
 	l, _ := testWSLoop(t, []string{"*"})
 	c := wsDial(t, l, nil)

@@ -3,8 +3,11 @@
 package reactor
 
 import (
+	"time"
+
 	connection "github.com/encryptedbusiness/encryl/connslab"
 	"github.com/encryptedbusiness/encryl/timerwheel"
+	"github.com/encryptedbusiness/encryl/ws"
 )
 
 // ackTimer is the wheel handle for one pending acknowledgement plus the slab
@@ -32,6 +35,17 @@ func (l *loop) armTimer(slot uint32, kind connection.TimerKind, deadline uint64)
 		l.slab.SetTimer(slot, kind, h)
 	}
 	l.wheel.Add(h, l.now, deadline)
+}
+
+// armPingTimer schedules the next keepalive ping. It is a no-op when pings are
+// disabled, so a LoopConfig that passes PingInterval<=0 never arms the timer and
+// a quiet connection falls back to the idle timeout instead of being pinged on a
+// zero-length deadline.
+func (l *loop) armPingTimer(slot uint32) {
+	if l.cfg.PingInterval <= 0 {
+		return
+	}
+	l.armTimer(slot, connection.TimerPing, l.now+uint64(l.cfg.PingInterval/time.Millisecond))
 }
 
 func (l *loop) disarmTimer(slot uint32, kind connection.TimerKind) {
@@ -76,6 +90,20 @@ func (l *loop) advanceTimers() {
 		l.c.timerExpired.Add(1)
 		sl, ok := l.slab.GetAny(owner)
 		if !ok {
+			continue
+		}
+		// A ping deadline keeps a quiet connection alive. Restart the idle
+		// deadline and send one ping frame; the peer's pong arrives as bytes and
+		// resets idle in recv. Closing here instead would drop every healthy
+		// socket that simply had nothing to say, which the client sees as an
+		// endless reconnect loop.
+		if connection.TimerKind(kind) == connection.TimerPing {
+			if l.cfg.PingInterval <= 0 {
+				continue
+			}
+			l.armPingTimer(owner)
+			l.armTimer(owner, connection.TimerIdle, l.now+uint64(l.cfg.IdleTimeout/time.Millisecond))
+			l.sendFrame(owner, sl.Gen, ws.Ping, nil)
 			continue
 		}
 		l.closeConn(owner, sl.Gen, 1008)
