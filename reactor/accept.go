@@ -122,6 +122,7 @@ func (l *loop) acceptConn(fd int) {
 
 	if l.cfg.RawEcho {
 		l.armTimer(slot, connection.TimerIdle, l.now+uint64(l.cfg.IdleTimeout/time.Millisecond))
+		l.armPingTimer(slot)
 	} else {
 		l.armTimer(slot, connection.TimerHandshake, l.now+uint64(l.cfg.HandshakeTimeout/time.Millisecond))
 	}
