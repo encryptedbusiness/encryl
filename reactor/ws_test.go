@@ -184,7 +184,10 @@ func TestServerPingsQuietConnection(t *testing.T) {
 		cancel()
 		_ = l.Shutdown()
 		select {
-		case <-done:
+		case err := <-done:
+			if err != nil {
+				t.Errorf("loop stopped with error: %v", err)
+			}
 		case <-time.After(3 * time.Second):
 			t.Error("loop did not stop")
 		}
