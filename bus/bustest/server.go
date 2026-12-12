@@ -15,11 +15,12 @@ import (
 // Server is a fake Redis listener. It is safe for concurrent publishers and
 // subscribers.
 type Server struct {
-	ln   net.Listener
-	mu   sync.Mutex
-	subs map[*client]struct{}
-	done chan struct{}
-	wg   sync.WaitGroup
+	ln      net.Listener
+	mu      sync.Mutex
+	clients map[*client]struct{}
+	subs    map[*client]struct{}
+	done    chan struct{}
+	wg      sync.WaitGroup
 }
 
 type client struct {
@@ -34,7 +35,12 @@ func New() (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{ln: ln, subs: make(map[*client]struct{}), done: make(chan struct{})}
+	s := &Server{
+		ln:      ln,
+		clients: make(map[*client]struct{}),
+		subs:    make(map[*client]struct{}),
+		done:    make(chan struct{}),
+	}
 	s.wg.Add(1)
 	go s.accept()
 	return s, nil
@@ -53,8 +59,8 @@ func (s *Server) Close() {
 	}
 	_ = s.ln.Close()
 	s.mu.Lock()
-	clients := make([]*client, 0, len(s.subs))
-	for c := range s.subs {
+	clients := make([]*client, 0, len(s.clients))
+	for c := range s.clients {
 		clients = append(clients, c)
 	}
 	s.mu.Unlock()
@@ -72,6 +78,9 @@ func (s *Server) accept() {
 			return
 		}
 		c := &client{conn: conn, subs: make(map[string]struct{})}
+		s.mu.Lock()
+		s.clients[c] = struct{}{}
+		s.mu.Unlock()
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
@@ -85,6 +94,7 @@ func (s *Server) accept() {
 func (s *Server) remove(c *client) {
 	s.mu.Lock()
 	delete(s.subs, c)
+	delete(s.clients, c)
 	s.mu.Unlock()
 }
 
