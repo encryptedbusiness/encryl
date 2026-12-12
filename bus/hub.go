@@ -195,17 +195,6 @@ func (h *Hub) shardFor(room string) *shard {
 	return h.shards[int(fnv32(room))%len(h.shards)]
 }
 
-func (h *Hub) intern(room string) string {
-	h.internMu.Lock()
-	if value, ok := h.interned[room]; ok {
-		h.internMu.Unlock()
-		return value
-	}
-	h.interned[room] = room
-	h.internMu.Unlock()
-	return room
-}
-
 // internBytes looks up a borrowed room without allocating a string on the warm
 // path. A miss stores the copied string.
 func (h *Hub) internBytes(room []byte) string {
