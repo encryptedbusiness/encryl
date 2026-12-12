@@ -162,8 +162,22 @@ func (h *Hub) Publish(frames []Frame) {
 	if h == nil || len(frames) == 0 {
 		return
 	}
-	for _, f := range frames {
-		h.PublishOne(f)
+	if len(h.shards) == 1 {
+		h.shards[0].publishBatch(frames)
+		return
+	}
+	grouped := make([][]Frame, len(h.shards))
+	for _, frame := range frames {
+		if frame.Room == "" {
+			continue
+		}
+		index := int(fnv32(frame.Room)) % len(h.shards)
+		grouped[index] = append(grouped[index], frame)
+	}
+	for i, group := range grouped {
+		if len(group) > 0 {
+			h.shards[i].publishBatch(group)
+		}
 	}
 }
 
@@ -172,7 +186,7 @@ func (h *Hub) PublishOne(f Frame) {
 	if h == nil || f.Room == "" {
 		return
 	}
-	h.shardFor(f.Room).publish(f)
+	h.shardFor(f.Room).publishBatch([]Frame{f})
 }
 
 // Dropped reports how many frames were discarded because a shard queue was
@@ -330,21 +344,27 @@ func (s *shard) unsubscribe(room string) {
 	s.signal()
 }
 
-func (s *shard) publish(f Frame) {
-	payload := append([]byte(nil), f.Payload...)
-	s.mu.Lock()
-	if len(s.pending) >= s.maxPending {
-		s.mu.Unlock()
-		s.dropped.Add(1)
+func (s *shard) publishBatch(frames []Frame) {
+	if len(frames) == 0 {
 		return
 	}
-	s.pending = append(s.pending, command{kind: cmdPublish, frame: Frame{
-		Op:      f.Op,
-		Origin:  f.Origin,
-		EventID: f.EventID,
-		Room:    f.Room,
-		Payload: payload,
-	}})
+	s.mu.Lock()
+	for _, f := range frames {
+		if f.Room == "" {
+			continue
+		}
+		if len(s.pending) >= s.maxPending {
+			s.dropped.Add(1)
+			continue
+		}
+		s.pending = append(s.pending, command{kind: cmdPublish, frame: Frame{
+			Op:      f.Op,
+			Origin:  f.Origin,
+			EventID: f.EventID,
+			Room:    f.Room,
+			Payload: append([]byte(nil), f.Payload...),
+		}})
+	}
 	s.mu.Unlock()
 	s.signal()
 }
