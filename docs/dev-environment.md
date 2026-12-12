@@ -39,7 +39,7 @@ against stubs, and `New` panics with a message that names the host.
 
 ## macOS (day-to-day)
 
-Requirements: Go 1.27.4 or newer (the repository pins toolchain 1.27.4 in
+Requirements: Go 1.27.5 or newer (the repository pins toolchain 1.27.5 in
 `go.mod`; `golang.org/x/sys` requires 1.26), optionally `golangci-lint` v1.62.
 
 ```bash
@@ -80,7 +80,7 @@ Two ordering details that cost time when missed:
 `deploy/lima.yaml` provisions Ubuntu 24.04 with:
 
 - kernel 6.8 (above the 6.6 floor)
-- Go 1.27.4
+- Go 1.27.5
 - connection-density sysctls from `docs/operations.md`
 - `nofile` raised to 1048576
 

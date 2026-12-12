@@ -2,6 +2,7 @@ package bus
 
 import (
 	"bytes"
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -33,16 +34,16 @@ func TestFrameRoundTrip(t *testing.T) {
 
 func TestFrameRejectsBadInput(t *testing.T) {
 	var f Frame
-	if err := DecodeFrame([]byte{1, 1}, &f); err != ErrShortFrame {
+	if err := DecodeFrame([]byte{1, 1}, &f); !errors.Is(err, ErrShortFrame) {
 		t.Fatalf("short: %v", err)
 	}
-	if err := DecodeFrame([]byte{9, 1, 0, 0, 0, 0, 0, 0, 0, 0}, &f); err != ErrBadVersion {
+	if err := DecodeFrame([]byte{9, 1, 0, 0, 0, 0, 0, 0, 0, 0}, &f); !errors.Is(err, ErrBadVersion) {
 		t.Fatalf("version: %v", err)
 	}
-	if err := DecodeFrame([]byte{1, 99, 0, 0, 0, 0, 0, 0, 0, 0}, &f); err != ErrBadOp {
+	if err := DecodeFrame([]byte{1, 99, 0, 0, 0, 0, 0, 0, 0, 0}, &f); !errors.Is(err, ErrBadOp) {
 		t.Fatalf("op: %v", err)
 	}
-	if err := DecodeFrame([]byte{1, 1, 0, 0, 0, 0, 0, 0, 0, 4, 'a'}, &f); err != ErrShortFrame {
+	if err := DecodeFrame([]byte{1, 1, 0, 0, 0, 0, 0, 0, 0, 4, 'a'}, &f); !errors.Is(err, ErrShortFrame) {
 		t.Fatalf("room: %v", err)
 	}
 }
