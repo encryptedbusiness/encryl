@@ -42,6 +42,12 @@ type Directory struct {
 	perLoop      uint32
 	memberships  int
 	maxPerConn   int
+
+	// onFirst runs once when a room goes from zero members to one. onLast runs
+	// once when the last member leaves. Both run after the directory locks are
+	// released, so a subscriber can be notified without stalling another room.
+	onFirst func(room string)
+	onLast  func(room string)
 }
 
 // New returns a directory. maxPerConn <= 0 disables the per-connection limit.
@@ -70,12 +76,27 @@ func NewSized(maxPerConn int, perLoop uint32, maxSlots int) *Directory {
 	if perLoop == 0 || maxSlots <= 0 {
 		return New(maxPerConn)
 	}
+	return NewSizedHooks(maxPerConn, perLoop, maxSlots, nil, nil)
+}
+
+// NewSizedHooks is NewSized with first-join and last-leave callbacks. A caller
+// uses it to mirror room membership to an external subscriber without polling
+// the directory.
+func NewSizedHooks(maxPerConn int, perLoop uint32, maxSlots int, onFirst, onLast func(room string)) *Directory {
+	if perLoop == 0 || maxSlots <= 0 {
+		d := New(maxPerConn)
+		d.onFirst = onFirst
+		d.onLast = onLast
+		return d
+	}
 	return &Directory{
 		hubs:         newHubs(hubCount),
 		members:      make(map[Ref]connRooms),
 		slotCapacity: maxSlots,
 		perLoop:      perLoop,
 		maxPerConn:   maxPerConn,
+		onFirst:      onFirst,
+		onLast:       onLast,
 	}
 }
 
@@ -163,8 +184,12 @@ func (d *Directory) Join(name string, ref Ref) error {
 	d.mu.Unlock()
 
 	entry.mu.Lock()
+	first := len(entry.refs) == 0
 	entry.refs[ref] = struct{}{}
 	entry.mu.Unlock()
+	if first && d.onFirst != nil {
+		d.onFirst(name)
+	}
 	return nil
 }
 
@@ -199,7 +224,11 @@ func (d *Directory) Leave(name string, ref Ref) {
 
 	entry.mu.Lock()
 	delete(entry.refs, ref)
+	last := len(entry.refs) == 0
 	entry.mu.Unlock()
+	if last && d.onLast != nil {
+		d.onLast(name)
+	}
 }
 
 // RemoveConn removes every membership for a connection. It is called from the
@@ -216,10 +245,17 @@ func (d *Directory) RemoveConn(ref Ref) {
 	d.memberships -= len(rooms)
 	d.mu.Unlock()
 
+	var emptied []string
 	for _, entry := range rooms {
 		entry.mu.Lock()
 		delete(entry.refs, ref)
+		if len(entry.refs) == 0 && d.onLast != nil {
+			emptied = append(emptied, entry.name)
+		}
 		entry.mu.Unlock()
+	}
+	for _, name := range emptied {
+		d.onLast(name)
 	}
 }
 

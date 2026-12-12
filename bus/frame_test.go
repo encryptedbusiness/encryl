@@ -1,0 +1,59 @@
+package bus
+
+import (
+	"bytes"
+	"testing"
+)
+
+func TestFrameRoundTrip(t *testing.T) {
+	cases := []Frame{
+		{Op: OpEmit, Origin: 0, EventID: 1, Room: "usr:one", Payload: []byte("body")},
+		{Op: OpRevoke, Origin: 65535, EventID: 0, Room: "prj:two", Payload: nil},
+		{Op: OpEmit, Origin: 7, EventID: 0xffffffff, Room: "ch:three", Payload: bytes.Repeat([]byte("x"), 1024)},
+	}
+	for _, want := range cases {
+		encoded, err := AppendFrame(nil, want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got Frame
+		if err := DecodeFrame(encoded, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Op != want.Op || got.Origin != want.Origin || got.EventID != want.EventID || got.Room != want.Room {
+			t.Fatalf("got %+v, want %+v", got, want)
+		}
+		if !bytes.Equal(got.Payload, want.Payload) {
+			t.Fatalf("payload %q, want %q", got.Payload, want.Payload)
+		}
+	}
+}
+
+func TestFrameRejectsBadInput(t *testing.T) {
+	var f Frame
+	if err := DecodeFrame([]byte{1, 1}, &f); err != ErrShortFrame {
+		t.Fatalf("short: %v", err)
+	}
+	if err := DecodeFrame([]byte{9, 1, 0, 0, 0, 0, 0, 0, 0, 0}, &f); err != ErrBadVersion {
+		t.Fatalf("version: %v", err)
+	}
+	if err := DecodeFrame([]byte{1, 99, 0, 0, 0, 0, 0, 0, 0, 0}, &f); err != ErrBadOp {
+		t.Fatalf("op: %v", err)
+	}
+	if err := DecodeFrame([]byte{1, 1, 0, 0, 0, 0, 0, 0, 0, 4, 'a'}, &f); err != ErrShortFrame {
+		t.Fatalf("room: %v", err)
+	}
+}
+
+func TestRESPCommandEncoding(t *testing.T) {
+	got := string(appendCommand(nil, "SUBSCRIBE", "usr:one"))
+	want := "*2\r\n$9\r\nSUBSCRIBE\r\n$7\r\nusr:one\r\n"
+	if got != want {
+		t.Fatalf("subscribe = %q, want %q", got, want)
+	}
+	got = string(appendPublish(nil, "prj:one", []byte("abc")))
+	want = "*3\r\n$7\r\nPUBLISH\r\n$7\r\nprj:one\r\n$3\r\nabc\r\n"
+	if got != want {
+		t.Fatalf("publish = %q, want %q", got, want)
+	}
+}

@@ -63,6 +63,39 @@ func TestRemoveConn(t *testing.T) {
 	}
 }
 
+func TestRoomHooksFireOnEdges(t *testing.T) {
+	var first, last []string
+	d := NewSizedHooks(0, 0, 0, func(room string) {
+		first = append(first, room)
+	}, func(room string) {
+		last = append(last, room)
+	})
+	a := Ref{Slot: 1, Gen: 1}
+	b := Ref{Slot: 2, Gen: 1}
+
+	_ = d.Join("a", a)
+	_ = d.Join("a", a)
+	_ = d.Join("a", b)
+	if len(first) != 1 || first[0] != "a" {
+		t.Fatalf("first = %v", first)
+	}
+	d.Leave("a", a)
+	if len(last) != 0 {
+		t.Fatalf("last after one of two left = %v", last)
+	}
+	d.Leave("a", b)
+	if len(last) != 1 || last[0] != "a" {
+		t.Fatalf("last = %v", last)
+	}
+
+	_ = d.Join("b", a)
+	_ = d.Join("c", a)
+	d.RemoveConn(a)
+	if len(last) != 3 {
+		t.Fatalf("last after RemoveConn = %v", last)
+	}
+}
+
 func TestConcurrentJoinEmitClose(t *testing.T) {
 	d := New(0)
 	const workers = 16

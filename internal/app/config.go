@@ -138,6 +138,15 @@ type Config struct {
 	// limit. Default 128.
 	MaxRoomsPerConn int
 
+	// OnRoomFirstJoin runs once when a room gains its first local member. It is
+	// called off the directory locks and must not block: use it to queue a
+	// subscription on another goroutine.
+	OnRoomFirstJoin func(room string)
+
+	// OnRoomLastLeave runs once when a room loses its last local member. It has
+	// the same non-blocking contract as OnRoomFirstJoin.
+	OnRoomLastLeave func(room string)
+
 	// ReadBufferSize is the size of one read buffer taken from the per-loop
 	// arena while a receive is in flight. Default 1024. Idle connections hold
 	// no read buffer.
