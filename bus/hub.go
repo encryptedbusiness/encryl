@@ -59,12 +59,13 @@ func New(addrs string, nodeID uint16, handler Handler) (*Hub, error) {
 	h.shards = make([]*shard, len(parsed))
 	for i, endpoint := range parsed {
 		h.shards[i] = &shard{
-			network:    endpoint.network,
-			addr:       endpoint.addr,
-			hub:        h,
-			rooms:      make(map[string]struct{}),
-			wake:       make(chan struct{}, 1),
-			maxPending: 1 << 16,
+			network:     endpoint.network,
+			addr:        endpoint.addr,
+			hub:         h,
+			rooms:       make(map[string]struct{}),
+			roomWake:    make(chan struct{}, 1),
+			publishWake: make(chan struct{}, 1),
+			maxPending:  1 << 16,
 		}
 		if handler != nil {
 			h.shards[i].handler.Store(handler)
@@ -297,15 +298,16 @@ type commandKind uint8
 const (
 	cmdSubscribe commandKind = iota + 1
 	cmdUnsubscribe
-	cmdPublish
 )
 
 type command struct {
-	kind  commandKind
-	room  string
-	frame Frame
+	kind commandKind
+	room string
 }
 
+// shard owns two connections to one Redis endpoint. A connection in subscribe
+// mode may not publish in RESP2, so subscription and publishing each get their
+// own socket.
 type shard struct {
 	network    string
 	addr       string
@@ -313,11 +315,13 @@ type shard struct {
 	hub        *Hub
 	maxPending int
 
-	mu      sync.Mutex
-	rooms   map[string]struct{}
-	pending []command
-	wake    chan struct{}
-	dropped atomic.Uint64
+	mu          sync.Mutex
+	rooms       map[string]struct{}
+	roomPending []command
+	outbox      []Frame
+	roomWake    chan struct{}
+	publishWake chan struct{}
+	dropped     atomic.Uint64
 }
 
 func (s *shard) subscribe(room string) {
@@ -327,9 +331,9 @@ func (s *shard) subscribe(room string) {
 		return
 	}
 	s.rooms[room] = struct{}{}
-	s.pending = append(s.pending, command{kind: cmdSubscribe, room: room})
+	s.roomPending = append(s.roomPending, command{kind: cmdSubscribe, room: room})
 	s.mu.Unlock()
-	s.signal()
+	s.signalRoom()
 }
 
 func (s *shard) unsubscribe(room string) {
@@ -339,9 +343,9 @@ func (s *shard) unsubscribe(room string) {
 		return
 	}
 	delete(s.rooms, room)
-	s.pending = append(s.pending, command{kind: cmdUnsubscribe, room: room})
+	s.roomPending = append(s.roomPending, command{kind: cmdUnsubscribe, room: room})
 	s.mu.Unlock()
-	s.signal()
+	s.signalRoom()
 }
 
 func (s *shard) publishBatch(frames []Frame) {
@@ -353,30 +357,51 @@ func (s *shard) publishBatch(frames []Frame) {
 		if f.Room == "" {
 			continue
 		}
-		if len(s.pending) >= s.maxPending {
+		if len(s.outbox) >= s.maxPending {
 			s.dropped.Add(1)
 			continue
 		}
-		s.pending = append(s.pending, command{kind: cmdPublish, frame: Frame{
+		s.outbox = append(s.outbox, Frame{
 			Op:      f.Op,
 			Origin:  f.Origin,
 			EventID: f.EventID,
 			Room:    f.Room,
 			Payload: append([]byte(nil), f.Payload...),
-		}})
+		})
 	}
 	s.mu.Unlock()
-	s.signal()
+	s.signalPublish()
 }
 
-func (s *shard) signal() {
+func (s *shard) signalRoom() {
 	select {
-	case s.wake <- struct{}{}:
+	case s.roomWake <- struct{}{}:
+	default:
+	}
+}
+
+func (s *shard) signalPublish() {
+	select {
+	case s.publishWake <- struct{}{}:
 	default:
 	}
 }
 
 func (s *shard) run(stop <-chan struct{}) {
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		s.runLoop(stop, true)
+	}()
+	go func() {
+		defer wg.Done()
+		s.runLoop(stop, false)
+	}()
+	wg.Wait()
+}
+
+func (s *shard) runLoop(stop <-chan struct{}, subscribe bool) {
 	backoff := 50 * time.Millisecond
 	for {
 		select {
@@ -395,25 +420,27 @@ func (s *shard) run(stop <-chan struct{}) {
 			continue
 		}
 		backoff = 50 * time.Millisecond
-		if err := s.serve(conn, stop); err != nil {
-			_ = conn.Close()
+		if subscribe {
+			err = s.serveSubscriptions(conn, stop)
+		} else {
+			err = s.servePublishes(conn, stop)
 		}
 		_ = conn.Close()
-		if !sleep(stop, 100*time.Millisecond) {
+		if err != nil && !sleep(stop, 100*time.Millisecond) {
 			return
 		}
 	}
 }
 
-func (s *shard) serve(conn net.Conn, stop <-chan struct{}) error {
+func (s *shard) serveSubscriptions(conn net.Conn, stop <-chan struct{}) error {
 	readerDone := make(chan struct{})
 	go func() {
 		defer close(readerDone)
 		s.read(conn)
 	}()
 
-	// A reconnect starts from the current room set. Frames queued while the
-	// connection was down are stale for live delivery and are dropped.
+	// A reconnect starts from the current room set. Room changes queued while
+	// the connection was down are already reflected in s.rooms.
 	s.mu.Lock()
 	live := make(map[string]struct{}, len(s.rooms))
 	var buf []byte
@@ -421,7 +448,7 @@ func (s *shard) serve(conn net.Conn, stop <-chan struct{}) error {
 		live[room] = struct{}{}
 		buf = appendCommand(buf, "SUBSCRIBE", room)
 	}
-	s.pending = nil
+	s.roomPending = nil
 	s.mu.Unlock()
 	if len(buf) > 0 {
 		if err := writeAll(conn, buf); err != nil {
@@ -435,15 +462,15 @@ func (s *shard) serve(conn net.Conn, stop <-chan struct{}) error {
 			return nil
 		case <-readerDone:
 			return errors.New("bus: redis connection closed")
-		case <-s.wake:
+		case <-s.roomWake:
 			s.mu.Lock()
-			pending := s.pending
-			s.pending = nil
+			pending := s.roomPending
+			s.roomPending = nil
 			s.mu.Unlock()
 			if len(pending) == 0 {
 				continue
 			}
-			buf := make([]byte, 0, 64*len(pending))
+			buf := make([]byte, 0, 32*len(pending))
 			for _, cmd := range pending {
 				switch cmd.kind {
 				case cmdSubscribe:
@@ -458,13 +485,42 @@ func (s *shard) serve(conn net.Conn, stop <-chan struct{}) error {
 					}
 					delete(live, cmd.room)
 					buf = appendCommand(buf, "UNSUBSCRIBE", cmd.room)
-				case cmdPublish:
-					encoded, err := AppendFrame(nil, cmd.frame)
-					if err != nil {
-						continue
-					}
-					buf = appendPublish(buf, cmd.frame.Room, encoded)
 				}
+			}
+			if len(buf) == 0 {
+				continue
+			}
+			if err := writeAll(conn, buf); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func (s *shard) servePublishes(conn net.Conn, stop <-chan struct{}) error {
+	// Frames queued while the connection was down are stale for live delivery.
+	s.mu.Lock()
+	s.outbox = nil
+	s.mu.Unlock()
+	for {
+		select {
+		case <-stop:
+			return nil
+		case <-s.publishWake:
+			s.mu.Lock()
+			frames := s.outbox
+			s.outbox = nil
+			s.mu.Unlock()
+			if len(frames) == 0 {
+				continue
+			}
+			buf := make([]byte, 0, 64*len(frames))
+			for _, frame := range frames {
+				encoded, err := AppendFrame(nil, frame)
+				if err != nil {
+					continue
+				}
+				buf = appendPublish(buf, frame.Room, encoded)
 			}
 			if len(buf) == 0 {
 				continue
