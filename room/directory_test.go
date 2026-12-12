@@ -4,6 +4,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestJoinLeaveSnapshot(t *testing.T) {
@@ -96,6 +97,42 @@ func TestRoomHooksFireOnEdges(t *testing.T) {
 	}
 }
 
+func TestRoomHookLeaveWaitsForJoin(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	order := make(chan string, 2)
+	d := NewSizedHooks(0, 0, 0, func(string) {
+		once.Do(func() { close(entered) })
+		<-release
+		order <- "in"
+	}, func(string) {
+		order <- "out"
+	})
+	ref := Ref{Slot: 1, Gen: 1}
+	go func() { _ = d.Join("a", ref) }()
+	<-entered
+	leaveDone := make(chan struct{})
+	go func() {
+		d.Leave("a", ref)
+		close(leaveDone)
+	}()
+	select {
+	case <-leaveDone:
+		t.Fatal("leave finished while first-join was still running")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-leaveDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("leave did not finish")
+	}
+	if <-order != "in" || <-order != "out" {
+		t.Fatal("hook order inverted")
+	}
+}
+
 func TestConcurrentJoinEmitClose(t *testing.T) {
 	d := New(0)
 	const workers = 16
@@ -118,6 +155,152 @@ func TestConcurrentJoinEmitClose(t *testing.T) {
 	wg.Wait()
 	if rooms, memberships := d.Counts(); rooms != 0 || memberships != 0 {
 		t.Fatalf("counts after storm = %d/%d", rooms, memberships)
+	}
+	for _, hub := range d.hubs {
+		if n := hub.Size(); n != 0 {
+			t.Fatalf("retained rooms = %d", n)
+		}
+	}
+}
+
+func TestEmptyRoomIsDropped(t *testing.T) {
+	d := New(0)
+	a := Ref{Slot: 1, Gen: 1}
+	b := Ref{Slot: 2, Gen: 1}
+	if err := d.Join("general", a); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Join("general", b); err != nil {
+		t.Fatal(err)
+	}
+	d.Leave("general", a)
+	if _, ok := d.hub("general").Load("general"); !ok {
+		t.Fatal("room dropped while a member remained")
+	}
+	d.Leave("general", b)
+	if _, ok := d.hub("general").Load("general"); ok {
+		t.Fatal("empty room retained after leave")
+	}
+	if err := d.Join("a", a); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Join("b", a); err != nil {
+		t.Fatal(err)
+	}
+	d.RemoveConn(a)
+	for _, name := range []string{"a", "b", "general"} {
+		if _, ok := d.hub(name).Load(name); ok {
+			t.Fatalf("room %s retained", name)
+		}
+	}
+}
+
+func TestRejoinAfterDropIsFirstAgain(t *testing.T) {
+	var n int
+	d := NewSizedHooks(0, 0, 0, func(string) { n++ }, func(string) { n-- })
+	ref := Ref{Slot: 1, Gen: 1}
+	if err := d.Join("a", ref); err != nil {
+		t.Fatal(err)
+	}
+	d.Leave("a", ref)
+	if _, ok := d.hub("a").Load("a"); ok {
+		t.Fatal("empty room retained")
+	}
+	if err := d.Join("a", ref); err != nil {
+		t.Fatal(err)
+	}
+	d.Leave("a", ref)
+	if n != 0 {
+		t.Fatalf("hook balance = %d", n)
+	}
+	if _, ok := d.hub("a").Load("a"); ok {
+		t.Fatal("empty room retained after rejoin")
+	}
+}
+
+func TestJoinLimitDoesNotKeepEmptyRoom(t *testing.T) {
+	d := New(1)
+	ref := Ref{Slot: 1, Gen: 1}
+	if err := d.Join("a", ref); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Join("b", ref); !errors.Is(err, ErrLimit) {
+		t.Fatalf("err = %v, want ErrLimit", err)
+	}
+	if _, ok := d.hub("b").Load("b"); ok {
+		t.Fatal("rejected room retained")
+	}
+	if _, ok := d.hub("a").Load("a"); !ok {
+		t.Fatal("accepted room missing")
+	}
+}
+
+func TestConcurrentJoinLeaveDropsEmptyRooms(t *testing.T) {
+	d := New(0)
+	var wg sync.WaitGroup
+	for i := 0; i < 32; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			ref := Ref{Slot: uint32(i), Gen: 1}
+			for n := 0; n < 100; n++ {
+				if err := d.Join("hot", ref); err != nil {
+					t.Errorf("join: %v", err)
+					return
+				}
+				d.Leave("hot", ref)
+			}
+		}(i)
+	}
+	wg.Wait()
+	if size := d.Size("hot"); size != 0 {
+		t.Fatalf("hot size = %d", size)
+	}
+	if _, ok := d.hub("hot").Load("hot"); ok {
+		t.Fatal("empty hot room retained")
+	}
+}
+
+func TestConcurrentJoinLeaveHookBalance(t *testing.T) {
+	var mu sync.Mutex
+	balance := map[string]int{}
+	d := NewSizedHooks(0, 0, 0, func(room string) {
+		mu.Lock()
+		balance[room]++
+		mu.Unlock()
+	}, func(room string) {
+		mu.Lock()
+		balance[room]--
+		mu.Unlock()
+	})
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			ref := Ref{Slot: uint32(i), Gen: 1}
+			for n := 0; n < 50; n++ {
+				name := string(rune('a' + n%4))
+				if err := d.Join(name, ref); err != nil {
+					t.Errorf("join: %v", err)
+					return
+				}
+				d.Leave(name, ref)
+			}
+		}(i)
+	}
+	wg.Wait()
+	mu.Lock()
+	defer mu.Unlock()
+	for name, n := range balance {
+		if n != 0 {
+			t.Fatalf("room %s hook balance = %d", name, n)
+		}
+	}
+	for _, hub := range d.hubs {
+		if n := hub.Size(); n != 0 {
+			t.Fatalf("retained rooms = %d", n)
+		}
 	}
 }
 

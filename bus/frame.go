@@ -83,7 +83,21 @@ func DecodeFrame(src []byte, f *Frame) error {
 // DecodeFrameIntern is DecodeFrame with a room intern function. A warm ingest
 // path passes the hub's intern method, so decoding a repeated room allocates
 // nothing for the room string. intern receives a borrowed slice.
+func roomBytes(src []byte) ([]byte, bool) {
+	if len(src) < headerLen {
+		return nil, false
+	}
+	n := int(binary.BigEndian.Uint16(src[8:10]))
+	if headerLen+n > len(src) {
+		return nil, false
+	}
+	return src[headerLen : headerLen+n], true
+}
+
 func DecodeFrameIntern(src []byte, f *Frame, intern func([]byte) string) error {
+	if len(src) > maxFrameBytes {
+		return ErrFrameTooLarge
+	}
 	if len(src) < headerLen {
 		return ErrShortFrame
 	}

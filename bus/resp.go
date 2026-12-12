@@ -2,12 +2,12 @@ package bus
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"io"
 	"strconv"
 )
 
-// appendCommand appends one RESP array of bulk strings to dst.
 func appendCommand(dst []byte, args ...string) []byte {
 	dst = append(dst, '*')
 	dst = strconv.AppendInt(dst, int64(len(args)), 10)
@@ -23,105 +23,246 @@ func appendBulk(dst []byte, value string) []byte {
 	dst = strconv.AppendInt(dst, int64(len(value)), 10)
 	dst = append(dst, '\r', '\n')
 	dst = append(dst, value...)
-	dst = append(dst, '\r', '\n')
-	return dst
+	return append(dst, '\r', '\n')
 }
 
-// appendPublish appends PUBLISH channel frame where frame is already encoded.
-func appendPublish(dst []byte, channel string, frame []byte) []byte {
+// appendPublish appends one PUBLISH whose body is the encoded frame.
+func appendPublish(dst []byte, f Frame) ([]byte, error) {
+	frameLen := headerLen + len(f.Room) + len(f.Payload)
+	if len(f.Room) > 0xffff || frameLen > maxFrameBytes {
+		return dst, ErrFrameTooLarge
+	}
+	start := len(dst)
 	dst = append(dst, '*', '3', '\r', '\n')
 	dst = appendBulk(dst, "PUBLISH")
-	dst = appendBulk(dst, channel)
+	dst = appendBulk(dst, f.Room)
 	dst = append(dst, '$')
-	dst = strconv.AppendInt(dst, int64(len(frame)), 10)
+	dst = strconv.AppendInt(dst, int64(frameLen), 10)
 	dst = append(dst, '\r', '\n')
-	dst = append(dst, frame...)
-	dst = append(dst, '\r', '\n')
-	return dst
+	dst, err := AppendFrame(dst, f)
+	if err != nil {
+		return dst[:start], err
+	}
+	return append(dst, '\r', '\n'), nil
 }
 
-var errRESP = errors.New("bus: malformed RESP reply")
+var (
+	errRESP     = errors.New("bus: malformed RESP reply")
+	wordMessage = []byte("message")
+)
 
-// respReader reads the small subset of RESP a subscriber needs.
+// respReader yields pub/sub messages. Returned slices alias its buffers and
+// are valid only until the next call.
 type respReader struct {
-	r *bufio.Reader
+	r       *bufio.Reader
+	crlf    [2]byte
+	scratch []byte
+	channel []byte
+	payload []byte
 }
 
-func newRESPReader(r io.Reader) *respReader { return &respReader{r: bufio.NewReaderSize(r, 16<<10)} }
+func newRESPReader(r io.Reader) *respReader {
+	return &respReader{r: bufio.NewReaderSize(r, 16<<10)}
+}
 
-func (r *respReader) readLine() ([]byte, error) {
+func (r *respReader) nextMessage() (channel, payload []byte, err error) {
+	for {
+		op, err := r.r.ReadByte()
+		if err != nil {
+			return nil, nil, err
+		}
+		switch op {
+		case '+', '-', ':':
+			if err = r.skipLine(); err != nil {
+				return nil, nil, err
+			}
+		case '$':
+			if err = r.skipBulk(); err != nil {
+				return nil, nil, err
+			}
+		case '*':
+			n, err := r.readInt()
+			if err != nil {
+				return nil, nil, err
+			}
+			if n < 0 {
+				continue
+			}
+			if n > 64 {
+				return nil, nil, errRESP
+			}
+			if n != 3 {
+				if err = r.skipN(n); err != nil {
+					return nil, nil, err
+				}
+				continue
+			}
+			if r.scratch, err = r.readBulk(r.scratch); err != nil {
+				return nil, nil, err
+			}
+			if !bytes.Equal(r.scratch, wordMessage) {
+				if err = r.skipN(2); err != nil {
+					return nil, nil, err
+				}
+				continue
+			}
+			if r.channel, err = r.readBulk(r.channel); err != nil {
+				return nil, nil, err
+			}
+			if r.payload, err = r.readBulk(r.payload); err != nil {
+				return nil, nil, err
+			}
+			return r.channel, r.payload, nil
+		default:
+			return nil, nil, errRESP
+		}
+	}
+}
+
+func (r *respReader) readBulk(dst []byte) ([]byte, error) {
+	if err := r.expect('$'); err != nil {
+		return nil, err
+	}
+	return r.take(dst, true)
+}
+
+func (r *respReader) skipBulk() error {
+	_, err := r.take(nil, false)
+	return err
+}
+
+func (r *respReader) skipN(n int) error {
+	for i := 0; i < n; i++ {
+		if err := r.skipValue(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *respReader) skipValue() error {
+	op, err := r.r.ReadByte()
+	if err != nil {
+		return err
+	}
+	switch op {
+	case '+', '-', ':':
+		return r.skipLine()
+	case '$':
+		return r.skipBulk()
+	case '*':
+		n, err := r.readInt()
+		if err != nil || n > 64 {
+			if err == nil {
+				err = errRESP
+			}
+			return err
+		}
+		if n < 0 {
+			return nil
+		}
+		return r.skipN(n)
+	default:
+		return errRESP
+	}
+}
+
+func (r *respReader) take(dst []byte, keep bool) ([]byte, error) {
+	n, err := r.readInt()
+	if err != nil || n > maxFrameBytes {
+		if err == nil {
+			err = ErrFrameTooLarge
+		}
+		return nil, err
+	}
+	if n < 0 {
+		return nil, nil
+	}
+	if !keep {
+		if _, err = io.CopyN(io.Discard, r.r, int64(n)); err != nil {
+			return nil, err
+		}
+		return nil, r.readCRLF()
+	}
+	if cap(dst) < n {
+		dst = make([]byte, n)
+	}
+	dst = dst[:n]
+	if _, err = io.ReadFull(r.r, dst); err != nil {
+		return nil, err
+	}
+	if err = r.readCRLF(); err != nil {
+		return nil, err
+	}
+	return dst, nil
+}
+
+func (r *respReader) expect(prefix byte) error {
+	got, err := r.r.ReadByte()
+	if err != nil {
+		return err
+	}
+	if got != prefix {
+		return errRESP
+	}
+	return nil
+}
+
+func (r *respReader) skipLine() error {
 	line, err := r.r.ReadSlice('\n')
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if len(line) < 2 || line[len(line)-2] != '\r' {
-		return nil, errRESP
+		return errRESP
 	}
-	return line[:len(line)-2], nil
+	return nil
 }
 
-// readValue returns a string, int64, []byte, nil, or []any depending on the
-// prefix. Errors are returned as error values.
-func (r *respReader) readValue() (any, error) {
-	prefix, err := r.r.ReadByte()
+func (r *respReader) readInt() (int, error) {
+	line, err := r.r.ReadSlice('\n')
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
-	switch prefix {
-	case '+':
-		line, err := r.readLine()
-		return string(line), err
-	case '-':
-		line, _ := r.readLine()
-		return nil, errors.New("bus: redis error: " + string(line))
-	case ':':
-		line, err := r.readLine()
-		if err != nil {
-			return nil, err
-		}
-		return strconv.ParseInt(string(line), 10, 64)
-	case '$':
-		line, err := r.readLine()
-		if err != nil {
-			return nil, err
-		}
-		n, err := strconv.Atoi(string(line))
-		if err != nil {
-			return nil, errRESP
-		}
-		if n < 0 {
-			return nil, nil
-		}
-		buf := make([]byte, n+2)
-		if _, err := io.ReadFull(r.r, buf); err != nil {
-			return nil, err
-		}
-		if buf[n] != '\r' || buf[n+1] != '\n' {
-			return nil, errRESP
-		}
-		return buf[:n], nil
-	case '*':
-		line, err := r.readLine()
-		if err != nil {
-			return nil, err
-		}
-		n, err := strconv.Atoi(string(line))
-		if err != nil {
-			return nil, errRESP
-		}
-		if n < 0 {
-			return nil, nil
-		}
-		out := make([]any, 0, n)
-		for i := 0; i < n; i++ {
-			value, err := r.readValue()
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, value)
-		}
-		return out, nil
-	default:
-		return nil, errRESP
+	if len(line) < 2 || line[len(line)-2] != '\r' {
+		return 0, errRESP
 	}
+	return atoi(line[:len(line)-2])
+}
+
+func (r *respReader) readCRLF() error {
+	if _, err := io.ReadFull(r.r, r.crlf[:]); err != nil {
+		return err
+	}
+	if r.crlf[0] != '\r' || r.crlf[1] != '\n' {
+		return errRESP
+	}
+	return nil
+}
+
+func atoi(b []byte) (int, error) {
+	if len(b) == 0 {
+		return 0, errRESP
+	}
+	sign := 1
+	i := 0
+	if b[0] == '-' {
+		sign = -1
+		i++
+		if i == len(b) {
+			return 0, errRESP
+		}
+	}
+	n := 0
+	for ; i < len(b); i++ {
+		d := int(b[i] - '0')
+		if d > 9 {
+			return 0, errRESP
+		}
+		if n > (1<<30)/10 {
+			return 0, ErrFrameTooLarge
+		}
+		n = n*10 + d
+	}
+	return sign * n, nil
 }

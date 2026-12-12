@@ -12,7 +12,10 @@ func TestRealRedisRoundTrip(t *testing.T) {
 		t.Skip("BUS_REDIS_ADDR is not set")
 	}
 	received := make(chan Frame, 1)
-	subscriber, err := New(addr, 1, func(frame Frame) { received <- frame })
+	subscriber, err := New(addr, 1, func(frame Frame) {
+		frame.Payload = append([]byte(nil), frame.Payload...)
+		received <- frame
+	})
 	if err != nil || subscriber == nil {
 		t.Fatalf("subscriber %v", err)
 	}

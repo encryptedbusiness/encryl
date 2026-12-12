@@ -2,6 +2,8 @@ package bus
 
 import (
 	"bytes"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -45,15 +47,35 @@ func TestFrameRejectsBadInput(t *testing.T) {
 	}
 }
 
+func TestReaderSkipsSubscribeAck(t *testing.T) {
+	raw := "*3\r\n$9\r\nsubscribe\r\n$7\r\nusr:one\r\n:1\r\n" +
+		"*3\r\n$7\r\nmessage\r\n$7\r\nusr:one\r\n$4\r\nbody\r\n"
+	ch, pay, err := newRESPReader(strings.NewReader(raw)).nextMessage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(ch) != "usr:one" || string(pay) != "body" {
+		t.Fatalf("channel %q payload %q", ch, pay)
+	}
+}
+
 func TestRESPCommandEncoding(t *testing.T) {
 	got := string(appendCommand(nil, "SUBSCRIBE", "usr:one"))
 	want := "*2\r\n$9\r\nSUBSCRIBE\r\n$7\r\nusr:one\r\n"
 	if got != want {
 		t.Fatalf("subscribe = %q, want %q", got, want)
 	}
-	got = string(appendPublish(nil, "prj:one", []byte("abc")))
-	want = "*3\r\n$7\r\nPUBLISH\r\n$7\r\nprj:one\r\n$3\r\nabc\r\n"
-	if got != want {
-		t.Fatalf("publish = %q, want %q", got, want)
+	frame := Frame{Op: OpEmit, Room: "prj:one", Payload: []byte("abc")}
+	body, err := AppendFrame(nil, frame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotb, err := appendPublish(nil, frame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = "*3\r\n$7\r\nPUBLISH\r\n$7\r\nprj:one\r\n$" + strconv.Itoa(len(body)) + "\r\n" + string(body) + "\r\n"
+	if string(gotb) != want {
+		t.Fatalf("publish = %q, want %q", gotb, want)
 	}
 }

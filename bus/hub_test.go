@@ -4,7 +4,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/encryptedbusiness/encryl"
 	"github.com/encryptedbusiness/encryl/bus"
 	"github.com/encryptedbusiness/encryl/bus/bustest"
 )
@@ -44,19 +43,22 @@ func TestPublishReachesSubscribedRoom(t *testing.T) {
 	// A subscribe is queued; publish after it has reached the fake so the
 	// subscription is live.
 	time.Sleep(50 * time.Millisecond)
-	hub.PublishOne(bus.Frame{
-		Op:      bus.OpEmit,
-		Origin:  13,
-		EventID: encryl.EventIDForName("usr.access"),
-		Room:    "usr:one",
-		Payload: []byte("hello"),
+	hub.Publish([]bus.Frame{
+		{Op: bus.OpEmit, EventID: 1, Room: "usr:one", Payload: []byte("self")},
+		{
+			Op:      bus.OpEmit,
+			Origin:  13,
+			EventID: 42,
+			Room:    "usr:one",
+			Payload: []byte("hello"),
+		},
 	})
 
 	frame := waitFrame(t, got)
 	if frame.Op != bus.OpEmit || frame.Origin != 13 || frame.Room != "usr:one" || string(frame.Payload) != "hello" {
 		t.Fatalf("frame %+v", frame)
 	}
-	if frame.EventID != encryl.EventIDForName("usr.access") {
+	if frame.EventID != 42 {
 		t.Fatalf("event id %d", frame.EventID)
 	}
 }
@@ -80,7 +82,7 @@ func TestUnsubscribeStopsDelivery(t *testing.T) {
 	hub.Unsubscribe("usr:one")
 	time.Sleep(50 * time.Millisecond)
 
-	hub.PublishOne(bus.Frame{Op: bus.OpEmit, EventID: 1, Room: "usr:one", Payload: []byte("x")})
+	hub.PublishOne(bus.Frame{Op: bus.OpEmit, Origin: 2, EventID: 1, Room: "usr:one", Payload: []byte("x")})
 	select {
 	case frame := <-got:
 		t.Fatalf("received after unsubscribe: %+v", frame)
@@ -112,8 +114,8 @@ func TestTwoShardsRouteByRoom(t *testing.T) {
 	hub.Subscribe("prj:second")
 	time.Sleep(50 * time.Millisecond)
 
-	hub.PublishOne(bus.Frame{Op: bus.OpEmit, EventID: 1, Room: "usr:first"})
-	hub.PublishOne(bus.Frame{Op: bus.OpEmit, EventID: 1, Room: "prj:second"})
+	hub.PublishOne(bus.Frame{Op: bus.OpEmit, Origin: 2, EventID: 1, Room: "usr:first"})
+	hub.PublishOne(bus.Frame{Op: bus.OpEmit, Origin: 2, EventID: 1, Room: "prj:second"})
 	seen := map[string]bool{}
 	for i := 0; i < 2; i++ {
 		select {
