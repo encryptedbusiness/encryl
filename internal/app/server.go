@@ -159,7 +159,7 @@ func New(cfg Config) (*Server, error) {
 		cfg:            cfg,
 		events:         event.NewRegistry[*Conn](),
 		startedAt:      time.Now(),
-		rooms:          room.NewSized(cfg.MaxRoomsPerConn, perLoopFor(cfg), maxSlotsFor(cfg)),
+		rooms:          room.NewSizedHooks(cfg.MaxRoomsPerConn, perLoopFor(cfg), maxSlotsFor(cfg), cfg.OnRoomFirstJoin, cfg.OnRoomLastLeave),
 		pending:        event.NewPending(cfg.MaxPendingAcks),
 		eventNames:     names,
 		channelEvents:  channels,

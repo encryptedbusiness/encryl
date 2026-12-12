@@ -138,6 +138,14 @@ type Config struct {
 	// limit. Default 128.
 	MaxRoomsPerConn int
 
+	// OnRoomFirstJoin runs once when a room gains its first local member.
+	// It runs on the connection's loop, off the directory locks, in order with
+	// OnRoomLastLeave. It must not block or call Join, Leave, or RemoveConn.
+	OnRoomFirstJoin func(room string)
+
+	// OnRoomLastLeave runs once when a room loses its last local member.
+	OnRoomLastLeave func(room string)
+
 	// ReadBufferSize is the size of one read buffer taken from the per-loop
 	// arena while a receive is in flight. Default 1024. Idle connections hold
 	// no read buffer.

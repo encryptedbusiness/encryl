@@ -42,6 +42,15 @@ type Directory struct {
 	perLoop      uint32
 	memberships  int
 	maxPerConn   int
+
+	// onFirst runs once when a room goes from zero members to one. onLast runs
+	// once when the last member leaves. Both run off the directory locks.
+	// hookMu orders those edges. hooked is nil until a callback is set, so a
+	// directory with no hooks adds nothing to the per-room record.
+	onFirst func(room string)
+	onLast  func(room string)
+	hookMu  sync.Mutex
+	hooked  map[*roomEntry]struct{}
 }
 
 // New returns a directory. maxPerConn <= 0 disables the per-connection limit.
@@ -70,12 +79,27 @@ func NewSized(maxPerConn int, perLoop uint32, maxSlots int) *Directory {
 	if perLoop == 0 || maxSlots <= 0 {
 		return New(maxPerConn)
 	}
+	return NewSizedHooks(maxPerConn, perLoop, maxSlots, nil, nil)
+}
+
+// NewSizedHooks is NewSized with first-join and last-leave callbacks. A caller
+// uses it to mirror room membership to an external subscriber without polling
+// the directory.
+func NewSizedHooks(maxPerConn int, perLoop uint32, maxSlots int, onFirst, onLast func(room string)) *Directory {
+	if perLoop == 0 || maxSlots <= 0 {
+		d := New(maxPerConn)
+		d.onFirst = onFirst
+		d.onLast = onLast
+		return d
+	}
 	return &Directory{
 		hubs:         newHubs(hubCount),
 		members:      make(map[Ref]connRooms),
 		slotCapacity: maxSlots,
 		perLoop:      perLoop,
 		maxPerConn:   maxPerConn,
+		onFirst:      onFirst,
+		onLast:       onLast,
 	}
 }
 
@@ -124,70 +148,120 @@ func (d *Directory) deleteMember(ref Ref) {
 	delete(d.members, ref)
 }
 
-func (d *Directory) room(name string) *roomEntry {
+func (d *Directory) room(name string) (entry *roomEntry, created bool) {
 	hub := d.hub(name)
 	if entry, ok := hub.Load(name); ok {
-		return entry
+		return entry, false
 	}
-	created := &roomEntry{name: name, refs: make(map[Ref]struct{}, 4)}
-	entry, _ := hub.LoadOrStore(name, created)
-	return entry
+	createdEntry := &roomEntry{name: name, refs: make(map[Ref]struct{}, 4)}
+	entry, loaded := hub.LoadOrStore(name, createdEntry)
+	return entry, !loaded
 }
 
-func containsRoom(rooms []*roomEntry, want *roomEntry) bool {
-	for _, room := range rooms {
-		if room == want {
-			return true
+func roomIndex(rooms []*roomEntry, name string) int {
+	for i, room := range rooms {
+		if room.name == name {
+			return i
 		}
 	}
-	return false
+	return -1
+}
+
+func (d *Directory) claim(entry *roomEntry) bool {
+	actual, ok := d.hub(entry.name).Compute(entry.name, func(old *roomEntry, loaded bool) (*roomEntry, xsync.ComputeOp) {
+		if loaded && old == entry {
+			return old, xsync.CancelOp
+		}
+		if !loaded {
+			return entry, xsync.UpdateOp
+		}
+		return old, xsync.CancelOp
+	})
+	return ok && actual == entry
+}
+
+func (d *Directory) drop(entry *roomEntry) {
+	entry.mu.Lock()
+	if len(entry.refs) != 0 {
+		entry.mu.Unlock()
+		return
+	}
+	d.hub(entry.name).Compute(entry.name, func(old *roomEntry, loaded bool) (*roomEntry, xsync.ComputeOp) {
+		if loaded && old == entry {
+			return nil, xsync.DeleteOp
+		}
+		return old, xsync.CancelOp
+	})
+	entry.mu.Unlock()
+}
+
+func (d *Directory) release(entry *roomEntry) {
+	if d.hooks() {
+		d.syncHook(entry)
+	}
+	d.drop(entry)
 }
 
 // Join adds a connection to a room. Joining twice is not an error.
 func (d *Directory) Join(name string, ref Ref) error {
-	entry := d.room(name)
+	for {
+		entry, created := d.room(name)
 
-	d.mu.Lock()
-	set := d.member(ref)
-	if containsRoom(set.rooms, entry) {
+		d.mu.Lock()
+		set := d.member(ref)
+		if roomIndex(set.rooms, name) >= 0 {
+			d.mu.Unlock()
+			if created {
+				d.drop(entry)
+			}
+			return nil
+		}
+		if d.maxPerConn > 0 && len(set.rooms) >= d.maxPerConn {
+			d.mu.Unlock()
+			if created {
+				d.drop(entry)
+			}
+			return ErrLimit
+		}
+
+		entry.mu.Lock()
+		_, present := entry.refs[ref]
+		if !present {
+			entry.refs[ref] = struct{}{}
+		}
+		first := !present && len(entry.refs) == 1
+		if !d.claim(entry) {
+			if !present {
+				delete(entry.refs, ref)
+			}
+			entry.mu.Unlock()
+			d.mu.Unlock()
+			continue
+		}
+		entry.mu.Unlock()
+
+		set.rooms = append(set.rooms, entry)
+		d.setMember(ref, set)
+		d.memberships++
 		d.mu.Unlock()
+		if first && d.hooks() {
+			d.syncHook(entry)
+		}
 		return nil
 	}
-	if d.maxPerConn > 0 && len(set.rooms) >= d.maxPerConn {
-		d.mu.Unlock()
-		return ErrLimit
-	}
-	set.rooms = append(set.rooms, entry)
-	d.setMember(ref, set)
-	d.memberships++
-	d.mu.Unlock()
-
-	entry.mu.Lock()
-	entry.refs[ref] = struct{}{}
-	entry.mu.Unlock()
-	return nil
 }
 
 // Leave removes a connection from a room. Leaving a room it is not in is not
 // an error.
 func (d *Directory) Leave(name string, ref Ref) {
-	entry, ok := d.hub(name).Load(name)
-	if !ok {
-		return
-	}
 	d.mu.Lock()
 	set := d.member(ref)
-	idx := -1
-	for i, member := range set.rooms {
-		if member == entry {
-			idx = i
-			break
-		}
-	}
+	idx := roomIndex(set.rooms, name)
 	if idx < 0 {
 		d.mu.Unlock()
 		return
 	}
+	entry := set.rooms[idx]
 	set.rooms = append(set.rooms[:idx], set.rooms[idx+1:]...)
 	if len(set.rooms) == 0 {
 		d.deleteMember(ref)
@@ -199,7 +273,11 @@ func (d *Directory) Leave(name string, ref Ref) {
 
 	entry.mu.Lock()
 	delete(entry.refs, ref)
+	empty := len(entry.refs) == 0
 	entry.mu.Unlock()
+	if empty {
+		d.release(entry)
+	}
 }
 
 // RemoveConn removes every membership for a connection. It is called from the
@@ -219,7 +297,50 @@ func (d *Directory) RemoveConn(ref Ref) {
 	for _, entry := range rooms {
 		entry.mu.Lock()
 		delete(entry.refs, ref)
+		empty := len(entry.refs) == 0
 		entry.mu.Unlock()
+		if empty {
+			d.release(entry)
+		}
+	}
+}
+
+func (d *Directory) hooks() bool {
+	return d.onFirst != nil || d.onLast != nil
+}
+
+// syncHook emits the empty/non-empty edges in order. A leave that lands while
+// first-join is still running is delivered after it, not before. Callbacks
+// run on the caller's goroutine, which is the connection's loop, and must not
+// call Join, Leave, or RemoveConn.
+func (d *Directory) syncHook(entry *roomEntry) {
+	d.hookMu.Lock()
+	defer d.hookMu.Unlock()
+	if d.hooked == nil {
+		d.hooked = make(map[*roomEntry]struct{})
+	}
+	for {
+		entry.mu.Lock()
+		empty := len(entry.refs) == 0
+		entry.mu.Unlock()
+		_, on := d.hooked[entry]
+		if empty {
+			if !on {
+				return
+			}
+			delete(d.hooked, entry)
+			if d.onLast != nil {
+				d.onLast(entry.name)
+			}
+			continue
+		}
+		if on {
+			return
+		}
+		d.hooked[entry] = struct{}{}
+		if d.onFirst != nil {
+			d.onFirst(entry.name)
+		}
 	}
 }
 

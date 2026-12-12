@@ -1,12 +1,12 @@
 module github.com/encryptedbusiness/encryl/examples/uringhttp_chi
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/encryptedbusiness/encryl v0.0.0
 	github.com/go-chi/chi/v5 v5.5.0
 )
 
-require golang.org/x/sys v0.49.0 // indirect
+require golang.org/x/sys v0.50.0 // indirect
 
 replace github.com/encryptedbusiness/encryl => ../..
